@@ -1,6 +1,6 @@
-/* 新年爱心汇聚 — app.js（通用主体版）
- * 照片底图直接用原图（不抠图），爱心沿 Sobel 边缘分布
- * v5：适配猫/宠物/物体等非人像照片
+/* 新年爱心环绕 — app.js（路线 1：照片高清居中 + 爱心光环）
+ * 照片完整清晰显示，不抠图、不叠爱心
+ * 爱心在照片四周形成环带，汇聚后照片淡入、爱心退到光环
  */
 'use strict';
 
@@ -8,20 +8,20 @@ var IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.user
   || (navigator.maxTouchPoints > 1 && window.innerWidth < 900);
 
 var CFG = {
-  heartCount: IS_MOBILE ? 700 : 1200,
-  heartSize: IS_MOBILE ? 3.4 : 3.0,
-  spread: IS_MOBILE ? 360 : 460,
-  silhouetteRes: IS_MOBILE ? 220 : 280,      // 边缘检测分辨率
-  photoTextureRes: IS_MOBILE ? 720 : 1024,    // 照片贴图分辨率（清晰度关键）
-  silhouetteMax: IS_MOBILE ? 320 : 380,
-  convergeDur: 2.6,
+  heartCount: IS_MOBILE ? 600 : 900,
+  heartSize: IS_MOBILE ? 3.2 : 3.0,
+  spread: IS_MOBILE ? 520 : 600,       // 初始散开半径
+  photoMaxW: IS_MOBILE ? 560 : 640,    // 照片在 3D 里的最大宽度
+  photoMaxH: IS_MOBILE ? 560 : 640,    // 照片在 3D 里的最大高度
+  photoRes: IS_MOBILE ? 900 : 1400,    // 照片纹理分辨率（清晰度关键）
+  convergeDur: 3.0,
   scatterDur: 1.4,
   spinSpeed: 0.06,
-  camDist: IS_MOBILE ? 820 : 760,
+  camDist: IS_MOBILE ? 900 : 820,
   camFov: 46,
   photoOpacity: 1.0,
-  photoDim: 0.0,          // 0~1，底图整体压暗程度（让爱心更突出）
-  edgeThreshold: 0.16,    // Sobel 边缘阈值，越大点越少
+  haloRadiusBase: 1.35,     // 光环半径 = 照片对角半径 × 该系数
+  haloRadiusJitter: 0.18,   // 光环半径抖动
   poemInterval: 6000,
   msgShowDur: 6000,
   maxDPR: 2
@@ -33,8 +33,8 @@ document.addEventListener('DOMContentLoaded', function () {
   if (cv && cr) {
     cv.textContent = CFG.heartCount;
     cr.value = CFG.heartCount;
-    cr.min = IS_MOBILE ? 300 : 400;
-    cr.max = IS_MOBILE ? 2000 : 3000;
+    cr.min = IS_MOBILE ? 300 : 300;
+    cr.max = IS_MOBILE ? 2000 : 2500;
   }
   var ov = document.getElementById('opVal');
   var or = document.getElementById('opRange');
@@ -101,7 +101,7 @@ if ('toneMapping' in renderer) {
 }
 
 var scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0x12050e, 0.0014);
+scene.fog = new THREE.FogExp2(0x12050e, 0.0012);
 
 var camera = new THREE.PerspectiveCamera(CFG.camFov, window.innerWidth / window.innerHeight, 1, 8000);
 camera.position.set(0, 0, CFG.camDist);
@@ -110,7 +110,7 @@ var controls = new THREE.OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 0, 0);
 controls.enableDamping = true;
 controls.dampingFactor = 0.06;
-controls.minDistance = 120;
+controls.minDistance = 200;
 controls.maxDistance = 4000;
 controls.maxPolarAngle = Math.PI * 0.92;
 controls.autoRotate = true;
@@ -223,12 +223,13 @@ function randSphere(r) {
 }
 
 /* ============================================================
-   5. 照片底图（原图，不抠图） + Sobel 边缘轮廓
+   5. 照片平面 + 爱心光环目标点
    ============================================================ */
 var photoPlane = null;
 var photoTexture = null;
-var photoCanvas = null;
-var silhouetteBounds = null;
+var photoInfo = null;         // { w, h, radiusX, radiusY }
+var haloPoints = [];          // 光环目标点（Vector3）
+var photoVisible = true;
 
 function removePhotoPlane() {
   if (photoPlane) {
@@ -241,7 +242,6 @@ function removePhotoPlane() {
 }
 
 function limitImageSize(img, maxSide) {
-  maxSide = maxSide || 1600;
   var iw = img.width, ih = img.height;
   var m = Math.max(iw, ih);
   if (m <= maxSide) return img;
@@ -253,121 +253,84 @@ function limitImageSize(img, maxSide) {
   return cv;
 }
 
-/* 生成照片贴图画布：原图缩放 + 可选整体压暗 */
+/* 生成照片贴图画布（保持宽高比，最长边 = photoRes） */
 function buildPhotoTextureCanvas(img) {
-  var res = CFG.photoTextureRes;
+  var res = CFG.photoRes;
   var iw = img.width, ih = img.height;
-  /* 保持宽高比，最长边 = res */
   var scale = res / Math.max(iw, ih);
   var w = Math.round(iw * scale);
   var h = Math.round(ih * scale);
-
   var cv = document.createElement('canvas');
   cv.width = w; cv.height = h;
-  var ctx = cv.getContext('2d');
-  ctx.drawImage(img, 0, 0, w, h);
-
-  if (CFG.photoDim > 0) {
-    ctx.fillStyle = 'rgba(0,0,0,' + CFG.photoDim + ')';
-    ctx.fillRect(0, 0, w, h);
-  }
+  cv.getContext('2d').drawImage(img, 0, 0, w, h);
   return cv;
 }
 
-/* 在低分辨率灰度图上做 Sobel 边缘检测，返回边缘点 + 前景包围盒 */
-function computeEdges(img) {
-  var res = CFG.silhouetteRes;
-  var iw = img.width, ih = img.height;
-  var scale = res / Math.max(iw, ih);
-  var w = Math.round(iw * scale);
-  var h = Math.round(ih * scale);
-  if (w < 8) w = 8;
-  if (h < 8) h = 8;
-
-  var cv = document.createElement('canvas');
-  cv.width = w; cv.height = h;
-  var ctx = cv.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(img, 0, 0, w, h);
-
-  var data = ctx.getImageData(0, 0, w, h).data;
-  var gray = new Float32Array(w * h);
-  for (var i = 0; i < w * h; i++) {
-    var r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
-    gray[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+/* 根据照片宽高比，计算 3D 平面尺寸 */
+function computePlaneSize(iw, ih) {
+  var aspect = iw / ih;
+  var w, h;
+  if (iw >= ih) {
+    w = CFG.photoMaxW;
+    h = w / aspect;
+    if (h > CFG.photoMaxH) { h = CFG.photoMaxH; w = h * aspect; }
+  } else {
+    h = CFG.photoMaxH;
+    w = h * aspect;
+    if (w > CFG.photoMaxW) { w = CFG.photoMaxW; h = w / aspect; }
   }
+  return { w: w, h: h };
+}
 
-  var edges = [];
-  var minX = w, maxX = 0, minY = h, maxY = 0, any = false;
-  var thr = CFG.edgeThreshold * 255;
+/* 生成环绕照片的光环目标点 */
+function buildHaloPoints(count, planeW, planeH) {
+  var pts = [];
+  /* 椭圆环：沿照片外缘再外扩一圈 */
+  var baseRX = planeW / 2 * CFG.haloRadiusBase;
+  var baseRY = planeH / 2 * CFG.haloRadiusBase;
+  /* 保证是椭圆而不是被压扁 */
+  if (baseRX < baseRY) baseRX = baseRY;
+  if (baseRY < baseRX) baseRY = baseRX;
 
-  for (var y = 1; y < h - 1; y++) {
-    for (var x = 1; x < w - 1; x++) {
-      var idx = y * w + x;
-      var gx =
-        -gray[idx - w - 1] + gray[idx - w + 1] +
-        -2 * gray[idx - 1] + 2 * gray[idx + 1] +
-        -gray[idx + w - 1] + gray[idx + w + 1];
-      var gy =
-        -gray[idx - w - 1] - 2 * gray[idx - w] - gray[idx - w + 1] +
-        gray[idx + w - 1] + 2 * gray[idx + w] + gray[idx + w + 1];
-      var mag = Math.sqrt(gx * gx + gy * gy);
-      if (mag > thr) {
-        edges.push([x, y, mag]);
-        any = true;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-    }
+  for (var i = 0; i < count; i++) {
+    var a = (i / count) * Math.PI * 2 + Math.random() * 0.15;
+    var jitter = 1 + (Math.random() - 0.5) * CFG.haloRadiusJitter;
+    var rx = baseRX * jitter;
+    var ry = baseRY * jitter;
+    var x = Math.cos(a) * rx;
+    var y = Math.sin(a) * ry;
+    var z = (Math.random() - 0.5) * 60;   // 前后错落，形成立体环
+    pts.push(new THREE.Vector3(x, y, z));
   }
+  return pts;
+}
 
-  if (!any) {
-    /* 边缘太少，退化为全图均匀采样 */
-    for (var yy = 2; yy < h - 2; yy += 3) {
-      for (var xx = 2; xx < w - 2; xx += 3) {
-        edges.push([xx, yy, 1]);
-        if (xx < minX) minX = xx;
-        if (xx > maxX) maxX = xx;
-        if (yy < minY) minY = yy;
-        if (yy > maxY) maxY = yy;
-      }
-    }
+function assignHaloTargets(pts) {
+  if (!pts.length) return;
+  var pool = pts.slice();
+  for (var i = pool.length - 1; i > 0; i--) {
+    var j = (Math.random() * (i + 1)) | 0;
+    var t = pool[i]; pool[i] = pool[j]; pool[j] = t;
   }
-
-  return { edges: edges, w: w, h: h, minX: minX, maxX: maxX, minY: minY, maxY: maxY };
+  for (var k = 0; k < heartState.length; k++) {
+    var p = pool[k % pool.length];
+    heartState[k].to = p.clone().add(new THREE.Vector3(
+      (Math.random() - 0.5) * 6,
+      (Math.random() - 0.5) * 6,
+      (Math.random() - 0.5) * 10
+    ));
+    heartState[k].delay = Math.random() * 1.2;   // 延迟错落，光环慢慢成形
+    heartState[k].scale = 0.55 + Math.random() * 0.8;
+  }
 }
 
 function buildPhotoScene(img) {
   removePhotoPlane();
 
-  var workImg = IS_MOBILE ? limitImageSize(img, 1600) : img;
+  var workImg = IS_MOBILE ? limitImageSize(img, 1800) : img;
 
-  /* 边缘检测（用于爱心落点） */
-  var edgeInfo = computeEdges(workImg);
-  if (!edgeInfo.edges.length) { alert('未能从照片中提取到有效边缘，请换一张对比更明显的照片'); return false; }
-
-  /* 照片贴图（原图，不抠图，清晰） */
+  /* 照片纹理 */
   var texCanvas = buildPhotoTextureCanvas(workImg);
-  photoCanvas = { texCanvas: texCanvas, edgeInfo: edgeInfo };
-
-  var bcx = (edgeInfo.minX + edgeInfo.maxX) / 2;
-  var bcy = (edgeInfo.minY + edgeInfo.maxY) / 2;
-  var bw = Math.max(edgeInfo.maxX - edgeInfo.minX, 1);
-  var bh = Math.max(edgeInfo.maxY - edgeInfo.minY, 1);
-  var maxSide = Math.max(bw, bh);
-  var k = CFG.silhouetteMax / maxSide;
-
-  var outPts = [];
-  for (var i = 0; i < edgeInfo.edges.length; i++) {
-    var e = edgeInfo.edges[i];
-    outPts.push({
-      x: (e[0] - bcx) * k,
-      y: -(e[1] - bcy) * k
-    });
-  }
-  silhouetteBounds = { w: bw * k, h: bh * k };
-
   photoTexture = new THREE.CanvasTexture(texCanvas);
   if ('encoding' in photoTexture) photoTexture.encoding = THREE.sRGBEncoding;
   var maxAniso = renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
@@ -377,56 +340,45 @@ function buildPhotoScene(img) {
   photoTexture.generateMipmaps = false;
   photoTexture.needsUpdate = true;
 
-  var planeW = bw * k;
-  var planeH = bh * k;
-  var geo = new THREE.PlaneGeometry(planeW, planeH);
+  var size = computePlaneSize(workImg.width, workImg.height);
+  photoInfo = { w: size.w, h: size.h, aspect: workImg.width / workImg.height };
+
+  var geo = new THREE.PlaneGeometry(size.w, size.h);
   var mat = new THREE.MeshBasicMaterial({
     map: photoTexture,
     transparent: true,
     opacity: CFG.photoOpacity,
     depthWrite: false,
     side: THREE.DoubleSide,
-    fog: false,
-    toneMapped: false
+    fog: false,           // 不受雾压暗
+    toneMapped: false     // 不参与色调映射压暗
   });
   photoPlane = new THREE.Mesh(geo, mat);
-  photoPlane.position.set(0, 0, -2);
-  photoPlane.renderOrder = -1;
+  photoPlane.position.set(0, 0, 0);
+  photoPlane.visible = photoVisible;
+  photoPlane.renderOrder = 1;
   scene.add(photoPlane);
 
-  assignEdgeTargets(outPts);
+  /* 光环目标点 */
+  haloPoints = buildHaloPoints(CFG.heartCount, size.w, size.h);
+  assignHaloTargets(haloPoints);
+
+  /* 相机适配：保证照片 + 光环都在视野内 */
+  fitCamera(size.w, size.h);
+
   return true;
 }
 
-function assignEdgeTargets(pts) {
-  if (!pts.length) return;
-  var pool = pts.slice();
-  for (var i = pool.length - 1; i > 0; i--) {
-    var j = (Math.random() * (i + 1)) | 0;
-    var t = pool[i]; pool[i] = pool[j]; pool[j] = t;
-  }
-  for (var k = 0; k < heartState.length; k++) {
-    var p = pool[k % pool.length];
-    heartState[k].to = new THREE.Vector3(
-      p.x + (Math.random() - 0.5) * 2.5,
-      p.y + (Math.random() - 0.5) * 2.5,
-      (Math.random() - 0.5) * 8
-    );
-    heartState[k].delay = Math.random() * 0.8;
-    heartState[k].scale = 0.6 + Math.random() * 0.7;
-  }
-}
-
-function fitCameraToSilhouette(bounds) {
-  if (!bounds) return;
+function fitCamera(planeW, planeH) {
   var aspect = window.innerWidth / window.innerHeight;
-  var halfH = bounds.h / 2 + 50;
-  var halfW = bounds.w / 2 + 50;
+  /* 需要容纳的范围：照片 + 光环外圈 */
+  var spanW = planeW * CFG.haloRadiusBase * 2 + 120;
+  var spanH = planeH * CFG.haloRadiusBase * 2 + 120;
   var vFov = CFG.camFov * Math.PI / 180;
-  var distV = halfH / Math.tan(vFov / 2);
+  var distV = (spanH / 2) / Math.tan(vFov / 2);
   var hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
-  var distH = halfW / Math.tan(hFov / 2);
-  var dist = Math.max(distV, distH) * 1.2;
+  var distH = (spanW / 2) / Math.tan(hFov / 2);
+  var dist = Math.max(distV, distH) * 1.15;
 
   controls.target.set(0, 0, 0);
   var dir = new THREE.Vector3().subVectors(camera.position, controls.target).normalize();
@@ -443,6 +395,11 @@ var poemEnabled = true;
 function startGather() {
   stopPoemCycle();
   hideMsg();
+  /* 照片先隐藏，汇聚完成后再淡入 */
+  if (photoPlane) {
+    photoPlane.material.opacity = 0;
+    photoPlane.visible = photoVisible;
+  }
   anim.mode = 'gather'; anim.t = 0; anim.dur = CFG.convergeDur;
   controls.autoRotate = true;
 }
@@ -454,15 +411,43 @@ function startScatter() {
     st.to = randSphere(CFG.spread);
   }
   anim.mode = 'scatter'; anim.t = 0; anim.dur = CFG.scatterDur;
+  if (photoPlane) {
+    /* 散开时照片淡出 */
+    fadePhoto(0, CFG.scatterDur * 0.8);
+  }
 }
 function resetAll() {
   stopPoemCycle();
   rebuildHearts(CFG.heartCount);
+  if (photoInfo) {
+    haloPoints = buildHaloPoints(CFG.heartCount, photoInfo.w, photoInfo.h);
+    assignHaloTargets(haloPoints);
+  }
   anim.mode = 'idle'; anim.t = 0;
   hideMsg();
-  camera.position.set(0, 0, CFG.camDist);
-  controls.target.set(0, 0, 0);
-  controls.update();
+  if (photoPlane) {
+    photoPlane.material.opacity = 0;
+    photoPlane.visible = photoVisible;
+  }
+  fitCamera(photoInfo ? photoInfo.w : 400, photoInfo ? photoInfo.h : 400);
+}
+
+/* 照片透明度补间 */
+var photoFade = { from: 0, to: 0, t: 0, dur: 0, active: false };
+function fadePhoto(to, dur) {
+  if (!photoPlane) return;
+  photoFade.from = photoPlane.material.opacity;
+  photoFade.to = to;
+  photoFade.t = 0;
+  photoFade.dur = dur || 1;
+  photoFade.active = true;
+}
+function updatePhotoFade(dt) {
+  if (!photoFade.active || !photoPlane) return;
+  photoFade.t += dt;
+  var p = Math.min(photoFade.t / photoFade.dur, 1);
+  photoPlane.material.opacity = photoFade.from + (photoFade.to - photoFade.from) * easeInOutCubic(p);
+  if (p >= 1) photoFade.active = false;
 }
 
 /* ============================================================
@@ -508,7 +493,8 @@ function animate() {
     else applyConverge(p, t, true);
     if (p >= 1) {
       if (anim.mode === 'gather') {
-        fitCameraToSilhouette(silhouetteBounds);
+        /* 汇聚完成：照片淡入 */
+        if (photoPlane && photoVisible) fadePhoto(CFG.photoOpacity, 1.2);
         startPoemCycle(CFG.poemInterval);
       }
       anim.mode = 'idle';
@@ -516,6 +502,7 @@ function animate() {
   } else {
     applyIdle(t);
   }
+  updatePhotoFade(dt);
   renderer.render(scene, camera);
 }
 
@@ -555,7 +542,7 @@ function applyIdle(t) {
    ============================================================ */
 var fileInput = document.getElementById('fileInput');
 var bUpload = document.getElementById('bUpload');
-var bContour = document.getElementById('bContour');
+var bHalo = document.getElementById('bHalo');
 var bPhoto = document.getElementById('bPhoto');
 var bGather = document.getElementById('bGather');
 var bScatter = document.getElementById('bScatter');
@@ -570,7 +557,6 @@ var bPoem = document.getElementById('bPoem');
 var bPoemOff = document.getElementById('bPoemOff');
 var msgEl = document.getElementById('msg');
 var hasPhoto = false;
-var currentImg = null;
 
 var panel = document.getElementById('panel');
 var panelToggle = document.getElementById('panelToggle');
@@ -634,30 +620,29 @@ fileInput.onchange = function (e) {
   var f = e.target.files && e.target.files[0];
   if (!f) return;
   loadPhotoFromFile(f, function (img) {
-    currentImg = img;
     hasPhoto = true;
-    var ok = buildPhotoScene(img);
-    if (ok) {
-      startGather();
-      bUpload.textContent = '已载入 · 重新选择';
-      if (IS_MOBILE) {
-        panel.classList.remove('open');
-        panelToggle.classList.remove('open');
-      }
+    buildPhotoScene(img);
+    startGather();
+    bUpload.textContent = '已载入 · 重新选择';
+    if (IS_MOBILE) {
+      panel.classList.remove('open');
+      panelToggle.classList.remove('open');
     }
   });
 };
 
-bContour.onclick = function () {
-  var on = !bContour.classList.contains('on');
-  bContour.classList.toggle('on', on);
+/* 爱心光环：显示/隐藏爱心 */
+bHalo.onclick = function () {
+  var on = !bHalo.classList.contains('on');
+  bHalo.classList.toggle('on', on);
   if (hearts) hearts.visible = on;
 };
 
+/* 照片显示：显示/隐藏照片 */
 bPhoto.onclick = function () {
-  var on = !bPhoto.classList.contains('on');
-  bPhoto.classList.toggle('on', on);
-  if (photoPlane) photoPlane.visible = on;
+  photoVisible = !bPhoto.classList.contains('on');
+  bPhoto.classList.toggle('on', photoVisible);
+  if (photoPlane) photoPlane.visible = photoVisible;
 };
 
 bGather.onclick = function () { startGather(); };
@@ -677,17 +662,9 @@ cntRange.oninput = function () {
   CFG.heartCount = parseInt(cntRange.value, 10);
   cntVal.textContent = CFG.heartCount;
   rebuildHearts(CFG.heartCount);
-  if (hasPhoto && photoCanvas) {
-    var edgeInfo = photoCanvas.edgeInfo;
-    var bcx = (edgeInfo.minX + edgeInfo.maxX) / 2;
-    var bcy = (edgeInfo.minY + edgeInfo.maxY) / 2;
-    var bw = Math.max(edgeInfo.maxX - edgeInfo.minX, 1);
-    var bh = Math.max(edgeInfo.maxY - edgeInfo.minY, 1);
-    var k = CFG.silhouetteMax / Math.max(bw, bh);
-    var outPts = edgeInfo.edges.map(function (e) {
-      return { x: (e[0] - bcx) * k, y: -(e[1] - bcy) * k };
-    });
-    assignEdgeTargets(outPts);
+  if (photoInfo) {
+    haloPoints = buildHaloPoints(CFG.heartCount, photoInfo.w, photoInfo.h);
+    assignHaloTargets(haloPoints);
     startGather();
   }
 };
@@ -695,7 +672,9 @@ cntRange.oninput = function () {
 opRange.oninput = function () {
   CFG.photoOpacity = parseInt(opRange.value, 10) / 100;
   opVal.textContent = opRange.value + '%';
-  if (photoPlane) photoPlane.material.opacity = CFG.photoOpacity;
+  if (photoPlane && !photoFade.active) {
+    photoPlane.material.opacity = photoVisible ? CFG.photoOpacity : 0;
+  }
 };
 
 function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
@@ -728,7 +707,7 @@ window.addEventListener('resize', function () {
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, CFG.maxDPR));
   renderer.setSize(window.innerWidth, window.innerHeight);
-  if (silhouetteBounds) fitCameraToSilhouette(silhouetteBounds);
+  if (photoInfo) fitCamera(photoInfo.w, photoInfo.h);
 });
 
 window.addEventListener('orientationchange', function () {
@@ -736,7 +715,7 @@ window.addEventListener('orientationchange', function () {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
-    if (silhouetteBounds) fitCameraToSilhouette(silhouetteBounds);
+    if (photoInfo) fitCamera(photoInfo.w, photoInfo.h);
   }, 300);
 });
 

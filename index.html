@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0a0308">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>❤ 新年快乐 · 爱心汇聚</title>
+<title>❤ 新年快乐 · 爱心环绕</title>
 <style>
 :root{
   --bg0:#0a0308; --bg1:#1a0a14;
@@ -16,16 +16,12 @@
   --panel:rgba(24,8,18,.88);
 }
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-html,body{
-  width:100%;height:100%;overflow:hidden;background:var(--bg0);
-  -webkit-text-size-adjust:100%;
-}
+html,body{width:100%;height:100%;overflow:hidden;background:var(--bg0);-webkit-text-size-adjust:100%}
 body{
   font-family:'Cascadia Mono',Consolas,'SF Mono',Menlo,monospace;
   color:var(--ink);
   background:radial-gradient(ellipse at 50% 30%,#2a0a1e 0%,#12050e 55%,#05010a 100%);
-  -webkit-font-smoothing:antialiased;
-  overscroll-behavior:none;
+  -webkit-font-smoothing:antialiased;overscroll-behavior:none;
 }
 canvas#c{display:block;width:100%;height:100%;outline:none;touch-action:none}
 
@@ -95,34 +91,20 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
   transition:opacity 1.2s ease;max-width:92vw;
 }
 #msg.on{opacity:1}
-#msg .big{
-  font-size:clamp(20px,5.2vw,40px);font-weight:700;letter-spacing:.08em;
-  color:#fff0f6;text-shadow:0 0 24px rgba(255,95,158,.9),0 0 50px rgba(255,95,158,.5);
-  white-space:normal;line-height:1.3;
-}
-#msg .small{
-  font-size:clamp(10px,2.6vw,15px);letter-spacing:.18em;color:var(--accent2);
-  margin-top:10px;opacity:.92;white-space:normal;line-height:1.5;
-}
+#msg .big{font-size:clamp(20px,5.2vw,40px);font-weight:700;letter-spacing:.08em;color:#fff0f6;text-shadow:0 0 24px rgba(255,95,158,.9),0 0 50px rgba(255,95,158,.5);white-space:normal;line-height:1.3}
+#msg .small{font-size:clamp(10px,2.6vw,15px);letter-spacing:.18em;color:var(--accent2);margin-top:10px;opacity:.92;white-space:normal;line-height:1.5}
 
-#hint{
-  position:fixed;left:50%;bottom:calc(8px + env(safe-area-inset-bottom));
-  transform:translateX(-50%);z-index:20;
-  font-size:8px;letter-spacing:.12em;color:var(--ink-dim);opacity:.5;
-  white-space:nowrap;pointer-events:none;
-}
+#hint{position:fixed;left:50%;bottom:calc(8px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:20;font-size:8px;letter-spacing:.12em;color:var(--ink-dim);opacity:.5;white-space:nowrap;pointer-events:none}
 
 @media (max-width:900px), (pointer:coarse){
   #panel{
     position:fixed;left:0;right:0;bottom:0;top:auto;
-    width:100%;max-height:62vh;
-    border-radius:14px 14px 0 0;
+    width:100%;max-height:62vh;border-radius:14px 14px 0 0;
     border-left:none;border-right:none;border-bottom:none;
     padding:14px 16px calc(16px + env(safe-area-inset-bottom));
     transform:translateY(105%);
     transition:transform .32s cubic-bezier(.22,.61,.36,1);
-    z-index:24;
-    overflow-y:auto;
+    z-index:24;overflow-y:auto;
   }
   #panel.open{transform:translateY(0)}
   #panelToggle{display:flex}
@@ -139,12 +121,7 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
   .row .val{font-size:10px}
 }
 @media (max-width:900px) and (orientation:landscape) and (pointer:coarse){
-  #panel{
-    left:auto;right:0;bottom:0;top:0;
-    width:min(320px,46vw);max-height:100vh;height:100vh;
-    border-radius:0;transform:translateX(105%);
-    padding:calc(10px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));
-  }
+  #panel{left:auto;right:0;bottom:0;top:0;width:min(320px,46vw);max-height:100vh;height:100vh;border-radius:0;transform:translateX(105%);padding:calc(10px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom))}
   #panel.open{transform:translateX(0)}
   #panelToggle{right:auto;left:14px;top:calc(10px + env(safe-area-inset-top));bottom:auto}
 }
@@ -157,8 +134,8 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
 <div id="hud">
   <div id="title">
     <div class="t1">❤ HAPPY NEW YEAR</div>
-    <div class="t2">LOVE CONVERGENCE</div>
-    <div class="t3">爱心汇聚 · 把祝福聚成你的样子</div>
+    <div class="t2">LOVE HALO</div>
+    <div class="t3">爱心环绕 · 把你放在心中央</div>
   </div>
 </div>
 
@@ -168,8 +145,8 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
     <input type="file" id="fileInput" accept="image/*" style="display:none">
     <button class="btn full" id="bUpload">选择照片（本地处理）</button>
     <div class="btn-grid" style="margin-top:6px">
-      <button class="btn on" id="bContour">轮廓爱心</button>
-      <button class="btn on" id="bPhoto">照片底图</button>
+      <button class="btn on" id="bHalo">爱心光环</button>
+      <button class="btn on" id="bPhoto">照片显示</button>
     </div>
   </div>
 
@@ -180,15 +157,15 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
       <button class="btn" id="bScatter">散开</button>
     </div>
     <div class="row" style="margin-top:8px">
-      <label>轮廓爱心数</label>
-      <span class="val" id="cntVal">1200</span>
+      <label>爱心数量</label>
+      <span class="val" id="cntVal">900</span>
     </div>
-    <input type="range" id="cntRange" min="400" max="3000" step="100" value="1200">
+    <input type="range" id="cntRange" min="300" max="2500" step="100" value="900">
     <div class="row" style="margin-top:4px">
-      <label>底图透明度</label>
-      <span class="val" id="opVal">85%</span>
+      <label>照片透明度</label>
+      <span class="val" id="opVal">100%</span>
     </div>
-    <input type="range" id="opRange" min="20" max="100" step="5" value="85">
+    <input type="range" id="opRange" min="20" max="100" step="5" value="100">
   </div>
 
   <div class="sec">
@@ -221,9 +198,8 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
 </div>
 
 <div id="msg"><div class="big"></div><div class="small"></div></div>
-<div id="hint">单指拖拽旋转 · 双指缩放 · 上传照片后爱心沿轮廓汇聚</div>
+<div id="hint">单指拖拽旋转 · 双指缩放 · 上传照片后爱心环绕成光环</div>
 
-<!-- 同层引用：three.min.js 和 OrbitControls.js 与 index.html 放在同一目录 -->
 <script src="three.min.js"></script>
 <script src="OrbitControls.js"></script>
 <script src="app.js"></script>
