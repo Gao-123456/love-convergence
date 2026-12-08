@@ -1,12 +1,9 @@
-/* 新年爱心汇聚 — app.js（移动端适配版）
- * 方案 B：爱心沿人像外轮廓分布 + 剪影内部半透明照片底图
- * 照片全程在浏览器本地 Canvas 处理，不上传
+/* 新年爱心汇聚 — app.js（通用主体版）
+ * 照片底图直接用原图（不抠图），爱心沿 Sobel 边缘分布
+ * v5：适配猫/宠物/物体等非人像照片
  */
 'use strict';
 
-/* ============================================================
-   0. 设备检测 & 配置
-   ============================================================ */
 var IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.userAgent)
   || (navigator.maxTouchPoints > 1 && window.innerWidth < 900);
 
@@ -14,20 +11,22 @@ var CFG = {
   heartCount: IS_MOBILE ? 700 : 1200,
   heartSize: IS_MOBILE ? 3.4 : 3.0,
   spread: IS_MOBILE ? 360 : 460,
-  silhouetteRes: IS_MOBILE ? 200 : 260,
+  silhouetteRes: IS_MOBILE ? 220 : 280,      // 边缘检测分辨率
+  photoTextureRes: IS_MOBILE ? 720 : 1024,    // 照片贴图分辨率（清晰度关键）
   silhouetteMax: IS_MOBILE ? 320 : 380,
   convergeDur: 2.6,
   scatterDur: 1.4,
   spinSpeed: 0.06,
   camDist: IS_MOBILE ? 820 : 760,
   camFov: 46,
-  photoOpacity: 0.85,
+  photoOpacity: 1.0,
+  photoDim: 0.0,          // 0~1，底图整体压暗程度（让爱心更突出）
+  edgeThreshold: 0.16,    // Sobel 边缘阈值，越大点越少
   poemInterval: 6000,
   msgShowDur: 6000,
-  maxDPR: IS_MOBILE ? 1.75 : 2
+  maxDPR: 2
 };
 
-/* 同步默认值到 UI */
 document.addEventListener('DOMContentLoaded', function () {
   var cv = document.getElementById('cntVal');
   var cr = document.getElementById('cntRange');
@@ -36,6 +35,12 @@ document.addEventListener('DOMContentLoaded', function () {
     cr.value = CFG.heartCount;
     cr.min = IS_MOBILE ? 300 : 400;
     cr.max = IS_MOBILE ? 2000 : 3000;
+  }
+  var ov = document.getElementById('opVal');
+  var or = document.getElementById('opRange');
+  if (ov && or) {
+    ov.textContent = Math.round(CFG.photoOpacity * 100) + '%';
+    or.value = Math.round(CFG.photoOpacity * 100);
   }
 });
 
@@ -84,7 +89,7 @@ function heartPoint(t, s) {
    ============================================================ */
 var canvas = document.getElementById('c');
 var renderer = new THREE.WebGLRenderer({
-  canvas: canvas, antialias: !IS_MOBILE,
+  canvas: canvas, antialias: true,
   powerPreference: 'high-performance', alpha: false
 });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, CFG.maxDPR));
@@ -96,7 +101,7 @@ if ('toneMapping' in renderer) {
 }
 
 var scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0x12050e, 0.0016);
+scene.fog = new THREE.FogExp2(0x12050e, 0.0014);
 
 var camera = new THREE.PerspectiveCamera(CFG.camFov, window.innerWidth / window.innerHeight, 1, 8000);
 camera.position.set(0, 0, CFG.camDist);
@@ -110,12 +115,11 @@ controls.maxDistance = 4000;
 controls.maxPolarAngle = Math.PI * 0.92;
 controls.autoRotate = true;
 controls.autoRotateSpeed = 0.5;
-/* 移动端触摸：单指旋转、双指缩放 */
 controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE };
-controls.enablePan = false;   // 手机上禁平移，避免误触
+controls.enablePan = false;
 
 /* ============================================================
-   2. 灯光（移动端减一个点光，省性能）
+   2. 灯光
    ============================================================ */
 scene.add(new THREE.AmbientLight(0xff9fc8, 0.6));
 var key = new THREE.PointLight(0xff5f9e, 2.2, 3000, 2);
@@ -152,7 +156,7 @@ function buildHeartGeometry(size) {
 }
 
 /* ============================================================
-   4. 爱心群（InstancedMesh）
+   4. 爱心群
    ============================================================ */
 var heartGeo = buildHeartGeometry(CFG.heartSize);
 var heartMat = new THREE.MeshStandardMaterial({
@@ -219,7 +223,7 @@ function randSphere(r) {
 }
 
 /* ============================================================
-   5. 照片底图 + 轮廓提取（移动端限制画布尺寸）
+   5. 照片底图（原图，不抠图） + Sobel 边缘轮廓
    ============================================================ */
 var photoPlane = null;
 var photoTexture = null;
@@ -236,13 +240,11 @@ function removePhotoPlane() {
   if (photoTexture) { photoTexture.dispose(); photoTexture = null; }
 }
 
-/* 移动端大图先降采样，避免 Canvas 内存溢出 */
 function limitImageSize(img, maxSide) {
-  maxSide = maxSide || 1200;
+  maxSide = maxSide || 1600;
   var iw = img.width, ih = img.height;
   var m = Math.max(iw, ih);
   if (m <= maxSide) return img;
-
   var scale = maxSide / m;
   var cv = document.createElement('canvas');
   cv.width = Math.round(iw * scale);
@@ -251,162 +253,152 @@ function limitImageSize(img, maxSide) {
   return cv;
 }
 
-function buildCutoutCanvas(img) {
-  var res = CFG.silhouetteRes;
-  var cv = document.createElement('canvas');
-  cv.width = res; cv.height = res;
-  var ctx = cv.getContext('2d', { willReadFrequently: true });
+/* 生成照片贴图画布：原图缩放 + 可选整体压暗 */
+function buildPhotoTextureCanvas(img) {
+  var res = CFG.photoTextureRes;
+  var iw = img.width, ih = img.height;
+  /* 保持宽高比，最长边 = res */
+  var scale = res / Math.max(iw, ih);
+  var w = Math.round(iw * scale);
+  var h = Math.round(ih * scale);
 
+  var cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  var ctx = cv.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+
+  if (CFG.photoDim > 0) {
+    ctx.fillStyle = 'rgba(0,0,0,' + CFG.photoDim + ')';
+    ctx.fillRect(0, 0, w, h);
+  }
+  return cv;
+}
+
+/* 在低分辨率灰度图上做 Sobel 边缘检测，返回边缘点 + 前景包围盒 */
+function computeEdges(img) {
+  var res = CFG.silhouetteRes;
   var iw = img.width, ih = img.height;
   var scale = res / Math.max(iw, ih);
-  var dw = iw * scale, dh = ih * scale;
-  var dx = (res - dw) / 2, dy = (res - dh) / 2;
-  ctx.clearRect(0, 0, res, res);
-  ctx.drawImage(img, dx, dy, dw, dh);
+  var w = Math.round(iw * scale);
+  var h = Math.round(ih * scale);
+  if (w < 8) w = 8;
+  if (h < 8) h = 8;
 
-  var data = ctx.getImageData(0, 0, res, res).data;
-  var W = res, H = res;
+  var cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  var ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
 
-  var samples = [];
-  function push(px, py) {
-    var idx = (py * W + px) * 4;
-    samples.push([data[idx], data[idx+1], data[idx+2]]);
+  var data = ctx.getImageData(0, 0, w, h).data;
+  var gray = new Float32Array(w * h);
+  for (var i = 0; i < w * h; i++) {
+    var r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+    gray[i] = 0.299 * r + 0.587 * g + 0.114 * b;
   }
-  for (var i = 0; i < 20; i++) {
-    var t = i / 19;
-    push(Math.floor(t * (W - 1)), 0);
-    push(Math.floor(t * (W - 1)), H - 1);
-    push(0, Math.floor(t * (H - 1)));
-    push(W - 1, Math.floor(t * (H - 1)));
-  }
-  function median(arr) { arr.sort(function(a,b){return a-b;}); return arr[Math.floor(arr.length/2)]; }
-  var bg = {
-    r: median(samples.map(function(s){return s[0];})),
-    g: median(samples.map(function(s){return s[1];})),
-    b: median(samples.map(function(s){return s[2];}))
-  };
 
-  var diffs = [];
-  for (var k = 0; k < W * H; k++) {
-    var idx2 = k * 4;
-    if (data[idx2 + 3] < 16) { diffs.push(-1); continue; }
-    var dr = data[idx2] - bg.r, dg = data[idx2+1] - bg.g, db = data[idx2+2] - bg.b;
-    diffs.push(Math.sqrt(dr*dr + dg*dg + db*db));
-  }
-  var valid = diffs.filter(function(v){return v >= 0;}).sort(function(a,b){return a-b;});
-  var thr = valid.length ? valid[Math.floor(valid.length * 0.5)] * 1.1 : 50;
-  thr = Math.max(thr, 35);
+  var edges = [];
+  var minX = w, maxX = 0, minY = h, maxY = 0, any = false;
+  var thr = CFG.edgeThreshold * 255;
 
-  var out = ctx.createImageData(W, H);
-  var minX = W, maxX = 0, minY = H, maxY = 0, any = false;
-  for (var y = 0; y < H; y++) {
-    for (var x = 0; x < W; x++) {
-      var p = y * W + x;
-      var idx3 = p * 4;
-      out.data[idx3] = data[idx3];
-      out.data[idx3+1] = data[idx3+1];
-      out.data[idx3+2] = data[idx3+2];
-      if (diffs[p] >= 0 && diffs[p] > thr) {
-        out.data[idx3+3] = data[idx3+3];
+  for (var y = 1; y < h - 1; y++) {
+    for (var x = 1; x < w - 1; x++) {
+      var idx = y * w + x;
+      var gx =
+        -gray[idx - w - 1] + gray[idx - w + 1] +
+        -2 * gray[idx - 1] + 2 * gray[idx + 1] +
+        -gray[idx + w - 1] + gray[idx + w + 1];
+      var gy =
+        -gray[idx - w - 1] - 2 * gray[idx - w] - gray[idx - w + 1] +
+        gray[idx + w - 1] + 2 * gray[idx + w] + gray[idx + w + 1];
+      var mag = Math.sqrt(gx * gx + gy * gy);
+      if (mag > thr) {
+        edges.push([x, y, mag]);
         any = true;
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
-      } else {
-        out.data[idx3+3] = 0;
       }
     }
   }
-  if (!any) return null;
 
-  var cv2 = document.createElement('canvas');
-  cv2.width = W; cv2.height = H;
-  cv2.getContext('2d').putImageData(out, 0, 0);
-
-  return { canvas: cv2, minX: minX, maxX: maxX, minY: minY, maxY: maxY, W: W, H: H };
-}
-
-function extractContourPoints(cut) {
-  var W = cut.W, H = cut.H;
-  var ctx = cut.canvas.getContext('2d', { willReadFrequently: true });
-  var data = ctx.getImageData(0, 0, W, H).data;
-
-  var isFg = new Uint8Array(W * H);
-  for (var i = 0; i < W * H; i++) isFg[i] = data[i * 4 + 3] > 24 ? 1 : 0;
-
-  var pts = [];
-  for (var y = 1; y < H - 1; y++) {
-    for (var x = 1; x < W - 1; x++) {
-      if (!isFg[y * W + x]) continue;
-      var isEdge = false;
-      for (var dy = -1; dy <= 1 && !isEdge; dy++) {
-        for (var dx = -1; dx <= 1; dx++) {
-          if (!isFg[(y + dy) * W + (x + dx)]) { isEdge = true; break; }
-        }
-      }
-      if (isEdge) pts.push([x, y]);
-    }
-  }
-  if (pts.length < 200) {
-    for (var iy = 2; iy < H - 2; iy += 3) {
-      for (var ix = 2; ix < W - 2; ix += 3) {
-        if (isFg[iy * W + ix]) pts.push([ix, iy]);
+  if (!any) {
+    /* 边缘太少，退化为全图均匀采样 */
+    for (var yy = 2; yy < h - 2; yy += 3) {
+      for (var xx = 2; xx < w - 2; xx += 3) {
+        edges.push([xx, yy, 1]);
+        if (xx < minX) minX = xx;
+        if (xx > maxX) maxX = xx;
+        if (yy < minY) minY = yy;
+        if (yy > maxY) maxY = yy;
       }
     }
   }
-  return { points: pts, isFg: isFg };
+
+  return { edges: edges, w: w, h: h, minX: minX, maxX: maxX, minY: minY, maxY: maxY };
 }
 
 function buildPhotoScene(img) {
   removePhotoPlane();
 
-  /* 移动端先把大图降到 1200px 以内，防 OOM */
-  var workImg = IS_MOBILE ? limitImageSize(img, 1200) : img;
+  var workImg = IS_MOBILE ? limitImageSize(img, 1600) : img;
 
-  var cut = buildCutoutCanvas(workImg);
-  if (!cut) { alert('未能从照片中识别出人物，请换一张背景更干净的照片'); return false; }
-  photoCanvas = cut;
+  /* 边缘检测（用于爱心落点） */
+  var edgeInfo = computeEdges(workImg);
+  if (!edgeInfo.edges.length) { alert('未能从照片中提取到有效边缘，请换一张对比更明显的照片'); return false; }
 
-  var bcx = (cut.minX + cut.maxX) / 2;
-  var bcy = (cut.minY + cut.maxY) / 2;
-  var bw = Math.max(cut.maxX - cut.minX, 1);
-  var bh = Math.max(cut.maxY - cut.minY, 1);
+  /* 照片贴图（原图，不抠图，清晰） */
+  var texCanvas = buildPhotoTextureCanvas(workImg);
+  photoCanvas = { texCanvas: texCanvas, edgeInfo: edgeInfo };
+
+  var bcx = (edgeInfo.minX + edgeInfo.maxX) / 2;
+  var bcy = (edgeInfo.minY + edgeInfo.maxY) / 2;
+  var bw = Math.max(edgeInfo.maxX - edgeInfo.minX, 1);
+  var bh = Math.max(edgeInfo.maxY - edgeInfo.minY, 1);
   var maxSide = Math.max(bw, bh);
   var k = CFG.silhouetteMax / maxSide;
 
-  var cont = extractContourPoints(cut);
-  var rawPts = cont.points;
   var outPts = [];
-  for (var i = 0; i < rawPts.length; i++) {
+  for (var i = 0; i < edgeInfo.edges.length; i++) {
+    var e = edgeInfo.edges[i];
     outPts.push({
-      x: (rawPts[i][0] - bcx) * k,
-      y: -(rawPts[i][1] - bcy) * k
+      x: (e[0] - bcx) * k,
+      y: -(e[1] - bcy) * k
     });
   }
   silhouetteBounds = { w: bw * k, h: bh * k };
 
-  photoTexture = new THREE.CanvasTexture(cut.canvas);
+  photoTexture = new THREE.CanvasTexture(texCanvas);
   if ('encoding' in photoTexture) photoTexture.encoding = THREE.sRGBEncoding;
+  var maxAniso = renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
+  photoTexture.anisotropy = maxAniso;
+  photoTexture.minFilter = THREE.LinearFilter;
+  photoTexture.magFilter = THREE.LinearFilter;
+  photoTexture.generateMipmaps = false;
   photoTexture.needsUpdate = true;
 
   var planeW = bw * k;
   var planeH = bh * k;
   var geo = new THREE.PlaneGeometry(planeW, planeH);
   var mat = new THREE.MeshBasicMaterial({
-    map: photoTexture, transparent: true,
-    opacity: CFG.photoOpacity, depthWrite: false, side: THREE.DoubleSide
+    map: photoTexture,
+    transparent: true,
+    opacity: CFG.photoOpacity,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    toneMapped: false
   });
   photoPlane = new THREE.Mesh(geo, mat);
   photoPlane.position.set(0, 0, -2);
   photoPlane.renderOrder = -1;
   scene.add(photoPlane);
 
-  assignContourTargets(outPts);
+  assignEdgeTargets(outPts);
   return true;
 }
 
-function assignContourTargets(pts) {
+function assignEdgeTargets(pts) {
   if (!pts.length) return;
   var pool = pts.slice();
   for (var i = pool.length - 1; i > 0; i--) {
@@ -580,7 +572,6 @@ var msgEl = document.getElementById('msg');
 var hasPhoto = false;
 var currentImg = null;
 
-/* ---------- 移动端面板抽屉 ---------- */
 var panel = document.getElementById('panel');
 var panelToggle = document.getElementById('panelToggle');
 if (panelToggle) {
@@ -588,7 +579,6 @@ if (panelToggle) {
     var open = panel.classList.toggle('open');
     panelToggle.classList.toggle('open', open);
   });
-  /* 点击 canvas 收起面板 */
   canvas.addEventListener('pointerdown', function () {
     if (panel.classList.contains('open')) {
       panel.classList.remove('open');
@@ -597,7 +587,6 @@ if (panelToggle) {
   });
 }
 
-/* ---------- 文案显示 & 轮播 ---------- */
 var msgTimer = null;
 var poemCycleTimer = null;
 
@@ -628,7 +617,6 @@ function stopPoemCycle() {
   if (poemCycleTimer) { clearInterval(poemCycleTimer); poemCycleTimer = null; }
 }
 
-/* ---------- 按钮绑定 ---------- */
 bPoem.onclick = function () {
   poemEnabled = true;
   bPoem.classList.add('on'); bPoemOff.classList.remove('on');
@@ -652,7 +640,6 @@ fileInput.onchange = function (e) {
     if (ok) {
       startGather();
       bUpload.textContent = '已载入 · 重新选择';
-      /* 手机上选完照片自动收起面板 */
       if (IS_MOBILE) {
         panel.classList.remove('open');
         panelToggle.classList.remove('open');
@@ -691,16 +678,16 @@ cntRange.oninput = function () {
   cntVal.textContent = CFG.heartCount;
   rebuildHearts(CFG.heartCount);
   if (hasPhoto && photoCanvas) {
-    var bcx = (photoCanvas.minX + photoCanvas.maxX) / 2;
-    var bcy = (photoCanvas.minY + photoCanvas.maxY) / 2;
-    var bw = Math.max(photoCanvas.maxX - photoCanvas.minX, 1);
-    var bh = Math.max(photoCanvas.maxY - photoCanvas.minY, 1);
+    var edgeInfo = photoCanvas.edgeInfo;
+    var bcx = (edgeInfo.minX + edgeInfo.maxX) / 2;
+    var bcy = (edgeInfo.minY + edgeInfo.maxY) / 2;
+    var bw = Math.max(edgeInfo.maxX - edgeInfo.minX, 1);
+    var bh = Math.max(edgeInfo.maxY - edgeInfo.minY, 1);
     var k = CFG.silhouetteMax / Math.max(bw, bh);
-    var cont = extractContourPoints(photoCanvas);
-    var outPts = cont.points.map(function (p) {
-      return { x: (p[0] - bcx) * k, y: -(p[1] - bcy) * k };
+    var outPts = edgeInfo.edges.map(function (e) {
+      return { x: (e[0] - bcx) * k, y: -(e[1] - bcy) * k };
     });
-    assignContourTargets(outPts);
+    assignEdgeTargets(outPts);
     startGather();
   }
 };
@@ -711,9 +698,6 @@ opRange.oninput = function () {
   if (photoPlane) photoPlane.material.opacity = CFG.photoOpacity;
 };
 
-/* ============================================================
-   9. 工具
-   ============================================================ */
 function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
 function easeInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -747,7 +731,6 @@ window.addEventListener('resize', function () {
   if (silhouetteBounds) fitCameraToSilhouette(silhouetteBounds);
 });
 
-/* 移动端地址栏伸缩时也重算 */
 window.addEventListener('orientationchange', function () {
   setTimeout(function () {
     camera.aspect = window.innerWidth / window.innerHeight;
