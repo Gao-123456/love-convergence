@@ -1,6 +1,5 @@
-/* 新年爱心环绕 — app.js（路线 1：照片高清居中 + 爱心光环）
- * 照片完整清晰显示，不抠图、不叠爱心
- * 爱心在照片四周形成环带，汇聚后照片淡入、爱心退到光环
+/* 新年爱心环绕 — app.js（亮度修复版）
+ * 照片强制正常亮度显示，不受雾/色调映射/灯光影响
  */
 'use strict';
 
@@ -10,18 +9,18 @@ var IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.user
 var CFG = {
   heartCount: IS_MOBILE ? 600 : 900,
   heartSize: IS_MOBILE ? 3.2 : 3.0,
-  spread: IS_MOBILE ? 520 : 600,       // 初始散开半径
-  photoMaxW: IS_MOBILE ? 560 : 640,    // 照片在 3D 里的最大宽度
-  photoMaxH: IS_MOBILE ? 560 : 640,    // 照片在 3D 里的最大高度
-  photoRes: IS_MOBILE ? 900 : 1400,    // 照片纹理分辨率（清晰度关键）
+  spread: IS_MOBILE ? 520 : 600,
+  photoMaxW: IS_MOBILE ? 560 : 640,
+  photoMaxH: IS_MOBILE ? 560 : 640,
+  photoRes: IS_MOBILE ? 900 : 1400,
   convergeDur: 3.0,
   scatterDur: 1.4,
   spinSpeed: 0.06,
   camDist: IS_MOBILE ? 900 : 820,
   camFov: 46,
   photoOpacity: 1.0,
-  haloRadiusBase: 1.35,     // 光环半径 = 照片对角半径 × 该系数
-  haloRadiusJitter: 0.18,   // 光环半径抖动
+  haloRadiusBase: 1.35,
+  haloRadiusJitter: 0.18,
   poemInterval: 6000,
   msgShowDur: 6000,
   maxDPR: 2
@@ -33,7 +32,7 @@ document.addEventListener('DOMContentLoaded', function () {
   if (cv && cr) {
     cv.textContent = CFG.heartCount;
     cr.value = CFG.heartCount;
-    cr.min = IS_MOBILE ? 300 : 300;
+    cr.min = 300;
     cr.max = IS_MOBILE ? 2000 : 2500;
   }
   var ov = document.getElementById('opVal');
@@ -44,9 +43,6 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 });
 
-/* ============================================================
-   0.5 祝福文案池
-   ============================================================ */
 var POEMS = {
   blessing: [
     { main: '新年快乐', sub: '岁岁平安' },
@@ -85,7 +81,7 @@ function heartPoint(t, s) {
 }
 
 /* ============================================================
-   1. 渲染器 / 场景 / 相机
+   渲染器 / 场景 / 相机
    ============================================================ */
 var canvas = document.getElementById('c');
 var renderer = new THREE.WebGLRenderer({
@@ -94,14 +90,19 @@ var renderer = new THREE.WebGLRenderer({
 });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, CFG.maxDPR));
 renderer.setSize(window.innerWidth, window.innerHeight);
-if ('outputEncoding' in renderer) renderer.outputEncoding = THREE.sRGBEncoding;
-if ('toneMapping' in renderer) {
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+/* 兼容新旧版 three 的颜色空间设置 */
+if ('outputColorSpace' in renderer && THREE.SRGBColorSpace) {
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+} else if ('outputEncoding' in renderer && THREE.sRGBEncoding !== undefined) {
+  renderer.outputEncoding = THREE.sRGBEncoding;
 }
+/* 关键：不做色调映射，避免照片被压暗 */
+renderer.toneMapping = THREE.NoToneMapping;
 
 var scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0x12050e, 0.0012);
+/* 去掉雾，背景用纯色 */
+scene.background = new THREE.Color(0x1a0a16);
+scene.fog = null;
 
 var camera = new THREE.PerspectiveCamera(CFG.camFov, window.innerWidth / window.innerHeight, 1, 8000);
 camera.position.set(0, 0, CFG.camDist);
@@ -119,9 +120,9 @@ controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE };
 controls.enablePan = false;
 
 /* ============================================================
-   2. 灯光
+   灯光（爱心需要，照片不需要）
    ============================================================ */
-scene.add(new THREE.AmbientLight(0xff9fc8, 0.6));
+scene.add(new THREE.AmbientLight(0xffb3d9, 0.9));
 var key = new THREE.PointLight(0xff5f9e, 2.2, 3000, 2);
 key.position.set(200, 260, 260); scene.add(key);
 if (!IS_MOBILE) {
@@ -132,7 +133,7 @@ var rim = new THREE.DirectionalLight(0xffd6ea, 0.9);
 rim.position.set(-120, 200, -300); scene.add(rim);
 
 /* ============================================================
-   3. 爱心几何
+   爱心几何
    ============================================================ */
 function buildHeartGeometry(size) {
   var seg = IS_MOBILE ? 40 : 64;
@@ -155,9 +156,6 @@ function buildHeartGeometry(size) {
   return geo;
 }
 
-/* ============================================================
-   4. 爱心群
-   ============================================================ */
 var heartGeo = buildHeartGeometry(CFG.heartSize);
 var heartMat = new THREE.MeshStandardMaterial({
   color: 0xff4f8f, emissive: 0xff2f6f, emissiveIntensity: 0.9,
@@ -223,12 +221,12 @@ function randSphere(r) {
 }
 
 /* ============================================================
-   5. 照片平面 + 爱心光环目标点
+   照片平面 + 光环
    ============================================================ */
 var photoPlane = null;
 var photoTexture = null;
-var photoInfo = null;         // { w, h, radiusX, radiusY }
-var haloPoints = [];          // 光环目标点（Vector3）
+var photoInfo = null;
+var haloPoints = [];
 var photoVisible = true;
 
 function removePhotoPlane() {
@@ -253,7 +251,6 @@ function limitImageSize(img, maxSide) {
   return cv;
 }
 
-/* 生成照片贴图画布（保持宽高比，最长边 = photoRes） */
 function buildPhotoTextureCanvas(img) {
   var res = CFG.photoRes;
   var iw = img.width, ih = img.height;
@@ -266,7 +263,6 @@ function buildPhotoTextureCanvas(img) {
   return cv;
 }
 
-/* 根据照片宽高比，计算 3D 平面尺寸 */
 function computePlaneSize(iw, ih) {
   var aspect = iw / ih;
   var w, h;
@@ -282,13 +278,10 @@ function computePlaneSize(iw, ih) {
   return { w: w, h: h };
 }
 
-/* 生成环绕照片的光环目标点 */
 function buildHaloPoints(count, planeW, planeH) {
   var pts = [];
-  /* 椭圆环：沿照片外缘再外扩一圈 */
   var baseRX = planeW / 2 * CFG.haloRadiusBase;
   var baseRY = planeH / 2 * CFG.haloRadiusBase;
-  /* 保证是椭圆而不是被压扁 */
   if (baseRX < baseRY) baseRX = baseRY;
   if (baseRY < baseRX) baseRY = baseRX;
 
@@ -299,7 +292,7 @@ function buildHaloPoints(count, planeW, planeH) {
     var ry = baseRY * jitter;
     var x = Math.cos(a) * rx;
     var y = Math.sin(a) * ry;
-    var z = (Math.random() - 0.5) * 60;   // 前后错落，形成立体环
+    var z = (Math.random() - 0.5) * 60;
     pts.push(new THREE.Vector3(x, y, z));
   }
   return pts;
@@ -319,7 +312,7 @@ function assignHaloTargets(pts) {
       (Math.random() - 0.5) * 6,
       (Math.random() - 0.5) * 10
     ));
-    heartState[k].delay = Math.random() * 1.2;   // 延迟错落，光环慢慢成形
+    heartState[k].delay = Math.random() * 1.2;
     heartState[k].scale = 0.55 + Math.random() * 0.8;
   }
 }
@@ -329,10 +322,14 @@ function buildPhotoScene(img) {
 
   var workImg = IS_MOBILE ? limitImageSize(img, 1800) : img;
 
-  /* 照片纹理 */
   var texCanvas = buildPhotoTextureCanvas(workImg);
   photoTexture = new THREE.CanvasTexture(texCanvas);
-  if ('encoding' in photoTexture) photoTexture.encoding = THREE.sRGBEncoding;
+  /* 兼容新旧版颜色空间 */
+  if ('colorSpace' in photoTexture && THREE.SRGBColorSpace) {
+    photoTexture.colorSpace = THREE.SRGBColorSpace;
+  } else if ('encoding' in photoTexture && THREE.sRGBEncoding !== undefined) {
+    photoTexture.encoding = THREE.sRGBEncoding;
+  }
   var maxAniso = renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1;
   photoTexture.anisotropy = maxAniso;
   photoTexture.minFilter = THREE.LinearFilter;
@@ -341,37 +338,35 @@ function buildPhotoScene(img) {
   photoTexture.needsUpdate = true;
 
   var size = computePlaneSize(workImg.width, workImg.height);
-  photoInfo = { w: size.w, h: size.h, aspect: workImg.width / workImg.height };
+  photoInfo = { w: size.w, h: size.h };
 
   var geo = new THREE.PlaneGeometry(size.w, size.h);
+  /* 关键：MeshBasicMaterial + fog:false + toneMapped:false，照片不受任何压暗 */
   var mat = new THREE.MeshBasicMaterial({
     map: photoTexture,
-    transparent: true,
-    opacity: CFG.photoOpacity,
-    depthWrite: false,
+    transparent: false,        // 不透明，保证亮度
+    opacity: 1,
     side: THREE.DoubleSide,
-    fog: false,           // 不受雾压暗
-    toneMapped: false     // 不参与色调映射压暗
+    fog: false,
+    toneMapped: false,
+    depthTest: true,
+    depthWrite: true
   });
   photoPlane = new THREE.Mesh(geo, mat);
   photoPlane.position.set(0, 0, 0);
-  photoPlane.visible = photoVisible;
-  photoPlane.renderOrder = 1;
+  photoPlane.visible = true;
+  photoPlane.renderOrder = 0;
   scene.add(photoPlane);
 
-  /* 光环目标点 */
   haloPoints = buildHaloPoints(CFG.heartCount, size.w, size.h);
   assignHaloTargets(haloPoints);
 
-  /* 相机适配：保证照片 + 光环都在视野内 */
   fitCamera(size.w, size.h);
-
   return true;
 }
 
 function fitCamera(planeW, planeH) {
   var aspect = window.innerWidth / window.innerHeight;
-  /* 需要容纳的范围：照片 + 光环外圈 */
   var spanW = planeW * CFG.haloRadiusBase * 2 + 120;
   var spanH = planeH * CFG.haloRadiusBase * 2 + 120;
   var vFov = CFG.camFov * Math.PI / 180;
@@ -387,7 +382,7 @@ function fitCamera(planeW, planeH) {
 }
 
 /* ============================================================
-   6. 汇聚 / 散开
+   汇聚 / 散开
    ============================================================ */
 var anim = { mode: 'idle', t: 0, dur: 0 };
 var poemEnabled = true;
@@ -395,11 +390,6 @@ var poemEnabled = true;
 function startGather() {
   stopPoemCycle();
   hideMsg();
-  /* 照片先隐藏，汇聚完成后再淡入 */
-  if (photoPlane) {
-    photoPlane.material.opacity = 0;
-    photoPlane.visible = photoVisible;
-  }
   anim.mode = 'gather'; anim.t = 0; anim.dur = CFG.convergeDur;
   controls.autoRotate = true;
 }
@@ -411,10 +401,6 @@ function startScatter() {
     st.to = randSphere(CFG.spread);
   }
   anim.mode = 'scatter'; anim.t = 0; anim.dur = CFG.scatterDur;
-  if (photoPlane) {
-    /* 散开时照片淡出 */
-    fadePhoto(0, CFG.scatterDur * 0.8);
-  }
 }
 function resetAll() {
   stopPoemCycle();
@@ -425,33 +411,11 @@ function resetAll() {
   }
   anim.mode = 'idle'; anim.t = 0;
   hideMsg();
-  if (photoPlane) {
-    photoPlane.material.opacity = 0;
-    photoPlane.visible = photoVisible;
-  }
   fitCamera(photoInfo ? photoInfo.w : 400, photoInfo ? photoInfo.h : 400);
 }
 
-/* 照片透明度补间 */
-var photoFade = { from: 0, to: 0, t: 0, dur: 0, active: false };
-function fadePhoto(to, dur) {
-  if (!photoPlane) return;
-  photoFade.from = photoPlane.material.opacity;
-  photoFade.to = to;
-  photoFade.t = 0;
-  photoFade.dur = dur || 1;
-  photoFade.active = true;
-}
-function updatePhotoFade(dt) {
-  if (!photoFade.active || !photoPlane) return;
-  photoFade.t += dt;
-  var p = Math.min(photoFade.t / photoFade.dur, 1);
-  photoPlane.material.opacity = photoFade.from + (photoFade.to - photoFade.from) * easeInOutCubic(p);
-  if (p >= 1) photoFade.active = false;
-}
-
 /* ============================================================
-   7. 主循环
+   主循环
    ============================================================ */
 var clock = new THREE.Clock();
 var tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion();
@@ -492,17 +456,12 @@ function animate() {
     if (anim.mode === 'gather') applyConverge(p, t, false);
     else applyConverge(p, t, true);
     if (p >= 1) {
-      if (anim.mode === 'gather') {
-        /* 汇聚完成：照片淡入 */
-        if (photoPlane && photoVisible) fadePhoto(CFG.photoOpacity, 1.2);
-        startPoemCycle(CFG.poemInterval);
-      }
+      if (anim.mode === 'gather') startPoemCycle(CFG.poemInterval);
       anim.mode = 'idle';
     }
   } else {
     applyIdle(t);
   }
-  updatePhotoFade(dt);
   renderer.render(scene, camera);
 }
 
@@ -538,7 +497,7 @@ function applyIdle(t) {
 }
 
 /* ============================================================
-   8. UI 绑定
+   UI 绑定
    ============================================================ */
 var fileInput = document.getElementById('fileInput');
 var bUpload = document.getElementById('bUpload');
@@ -631,14 +590,12 @@ fileInput.onchange = function (e) {
   });
 };
 
-/* 爱心光环：显示/隐藏爱心 */
 bHalo.onclick = function () {
   var on = !bHalo.classList.contains('on');
   bHalo.classList.toggle('on', on);
   if (hearts) hearts.visible = on;
 };
 
-/* 照片显示：显示/隐藏照片 */
 bPhoto.onclick = function () {
   photoVisible = !bPhoto.classList.contains('on');
   bPhoto.classList.toggle('on', photoVisible);
@@ -672,8 +629,14 @@ cntRange.oninput = function () {
 opRange.oninput = function () {
   CFG.photoOpacity = parseInt(opRange.value, 10) / 100;
   opVal.textContent = opRange.value + '%';
-  if (photoPlane && !photoFade.active) {
-    photoPlane.material.opacity = photoVisible ? CFG.photoOpacity : 0;
+  if (photoPlane) {
+    /* 不透明材质，用 visible 控制，不用 opacity 避免透明叠加变暗 */
+    photoPlane.visible = photoVisible && CFG.photoOpacity > 0.05;
+    if (photoPlane.material) {
+      photoPlane.material.transparent = CFG.photoOpacity < 0.99;
+      photoPlane.material.opacity = CFG.photoOpacity;
+      photoPlane.material.needsUpdate = true;
+    }
   }
 };
 
@@ -690,7 +653,7 @@ function loadPhotoFromFile(file, cb) {
 }
 
 /* ============================================================
-   10. 启动
+   启动
    ============================================================ */
 function boot() {
   rebuildHearts(CFG.heartCount);
